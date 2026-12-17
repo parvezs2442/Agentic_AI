@@ -5,14 +5,14 @@ import { TavilySearch } from "@langchain/tavily";
 import {createAgent } from "langchain";
 import { tool } from "@langchain/core/tools";
 import z from "zod";
+import { ToolNode } from "@langchain/langgraph/prebuilt";
+import { MessagesAnnotation, StateGraph } from "@langchain/langgraph";
 
 dotenv.config();
 
 const PORT = process.env.PORT;
 const app = express();
 app.use(express.json())
-
-const model = new ChatGoogle("gemini-3.1-flash-lite");
 
 //define a built in tool
 const web_search = new TavilySearch({
@@ -50,31 +50,86 @@ const additionTool = tool(
     }
 ) 
 
-app.post("/tool", async (req, res) => {
-  const { prompt } = req.body
+//agent using langGraph
 
-  //create an agent
-  const agent = createAgent({
-    model,
-    tools: [web_search, additionTool, emailTool],
-  });
-  const result = await agent.invoke({
-    messages: [
-      {
-        role: "user",
-        content: prompt,
-      },
-    ],
-  });
+const tools = [emailTool, additionTool]
+const model = new ChatGoogle("gemini-3.1-flash-lite").bindTools(tools)
 
-  console.log(result)
-  console.log(result.messages[result.messages.length - 1].content);
+const toolNode = new ToolNode(tools)
 
-  return res.status(200).json({
-    success: true,
-    message: "Tool Worked",
-  });
-});
+const agent = async(state) => {
+    const result = await model.invoke(
+        state.messages
+    )
+    return {
+        messages:[result]
+    }
+}
+
+const shouldContinue = async (state) => {
+    if(state.messages[state.messages.length-1].tool_calls.length>0){
+        return "tool_node"
+    }else{
+        return "__end__"
+    }
+}
+
+const graph = new StateGraph(MessagesAnnotation)
+.addNode("agent", agent)
+.addNode("tool_node", toolNode)
+.addEdge("__start__", "agent")
+.addConditionalEdges("agent", shouldContinue)
+.addEdge("tool_node", "agent")
+.compile()
+
+app.post("/chat", async(req,res) => {
+    try{
+
+        const {prompt} = req.body;
+        const result = await graph.invoke({
+            messages:[
+                {
+                    role:"user",
+                    content:prompt
+                }
+            ]
+        })
+        console.log(result.messages)
+        return res.json(result.messages[result.messages.length-1].content)
+
+    }catch(error){
+        return res.status(200).json({
+            success:false,
+            message:"Error in agents"
+        })
+    }
+})
+
+// app.post("/tool", async (req, res) => {
+//   const { prompt } = req.body
+
+//   //create an agent
+//   const agent = createAgent({
+//     model,
+//     tools: [web_search, additionTool, emailTool],
+//   });
+//   const result = await agent.invoke({
+//     messages: [
+//       {
+//         role: "user",
+//         content: prompt,
+//       },
+//     ],
+//   });
+
+//   console.log(result)
+//   console.log(result.messages[result.messages.length - 1].content);
+
+//   return res.status(200).json({
+//     success: true,
+//     message: "Tool Worked",
+//   });
+// });
 
 app.listen(PORT, () => {
   console.log(`App is listening at ${PORT}`);
